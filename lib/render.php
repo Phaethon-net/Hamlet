@@ -71,12 +71,18 @@ function render_patient_detail($folder, $file, $dataURL, $idx, $view = 'dual') {
     $pair  = find_paired_exams($exams);
     $encIdx = rawurlencode($idx);
 
+    // OD/OS Precedence toggle: default is OS on the left, OD on the right.
+    // When od_first is set in the session the classic order is restored.
+    $odFirst  = $_SESSION['od_first'] ?? false;
+    $leftEye  = $odFirst ? 'OD' : 'OS';
+    $rightEye = $odFirst ? 'OS' : 'OD';
+
     $pdfUrlOf = function ($ex) use ($dataURL, $encIdx) {
         if (!$ex) return '';
         return $dataURL . $encIdx . '/' . rawurlencode($ex['base']);
     };
-    $leftPdf  = $pdfUrlOf($pair['OD']); // OD on left pane
-    $rightPdf = $pdfUrlOf($pair['OS']); // OS on right pane
+    $leftPdf  = $pdfUrlOf($pair[$leftEye]);
+    $rightPdf = $pdfUrlOf($pair[$rightEye]);
 
     // MRN lives in the exam filename, not the folder name. Take the last
     // underscore-delimited field of the first exam's basename, e.g.
@@ -133,8 +139,8 @@ function render_patient_detail($folder, $file, $dataURL, $idx, $view = 'dual') {
             // Only in dual mode does the "currently shown in pane L/R" cue
             // make sense — the strip modes show every exam at once.
             if ($view === 'dual') {
-                if ($pair['OD'] && $ex['base'] === $pair['OD']['base']) $inPane .= ' in-pane-l';
-                if ($pair['OS'] && $ex['base'] === $pair['OS']['base']) $inPane .= ' in-pane-r';
+                if ($pair[$leftEye]  && $ex['base'] === $pair[$leftEye]['base'])  $inPane .= ' in-pane-l';
+                if ($pair[$rightEye] && $ex['base'] === $pair[$rightEye]['base']) $inPane .= ' in-pane-r';
             }
             $title = ($view === 'dual')
                 ? 'Left-click: load left pane &nbsp;&nbsp; Right-click: load right pane'
@@ -156,14 +162,14 @@ function render_patient_detail($folder, $file, $dataURL, $idx, $view = 'dual') {
     echo "<div class='pdf-area'>";
 
     if ($view === 'dual') {
-        $lName = $pair['OD'] ? htmlspecialchars($pair['OD']['base'], ENT_QUOTES) : '';
-        $rName = $pair['OS'] ? htmlspecialchars($pair['OS']['base'], ENT_QUOTES) : '';
+        $lName = $pair[$leftEye]  ? htmlspecialchars($pair[$leftEye]['base'],  ENT_QUOTES) : '';
+        $rName = $pair[$rightEye] ? htmlspecialchars($pair[$rightEye]['base'], ENT_QUOTES) : '';
         echo "  <div class='pdf-panes mode-dual'>";
-        echo "    <div class='pdf-pane' id='paneL' data-pdf='" . htmlspecialchars($leftPdf, ENT_QUOTES) . "' data-name='$lName'>";
-        echo "      <div class='pdf-label'>" . ($pair['OD'] ? 'OD &middot; ' . htmlspecialchars($pair['OD']['label']) : 'No OD') . "</div>";
+        echo "    <div class='pdf-pane' id='paneL' data-pdf='" . htmlspecialchars($leftPdf,  ENT_QUOTES) . "' data-name='$lName'>";
+        echo "      <div class='pdf-label'>" . ($pair[$leftEye]  ? $leftEye  . ' &middot; ' . htmlspecialchars($pair[$leftEye]['label'])  : 'No ' . $leftEye)  . "</div>";
         echo "    </div>";
         echo "    <div class='pdf-pane' id='paneR' data-pdf='" . htmlspecialchars($rightPdf, ENT_QUOTES) . "' data-name='$rName'>";
-        echo "      <div class='pdf-label'>" . ($pair['OS'] ? 'OS &middot; ' . htmlspecialchars($pair['OS']['label']) : 'No OS') . "</div>";
+        echo "      <div class='pdf-label'>" . ($pair[$rightEye] ? $rightEye . ' &middot; ' . htmlspecialchars($pair[$rightEye]['label']) : 'No ' . $rightEye) . "</div>";
         echo "    </div>";
         echo "  </div>";
     } else {
