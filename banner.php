@@ -10,6 +10,9 @@ $toggleUrl  = htmlspecialchars($baseURL . 'set_eye_order.php');
         <span class='title-script'>Hamlet</span>&nbsp;<span class='title-plain'>Fields</span>
     </div>
     <div class='banner-right'>
+<?php if (!empty($user) && function_exists('lec_auth_badge_html')): ?>
+        <span class='signed-in'><?= lec_auth_badge_html() ?></span><br>
+<?php endif; ?>
         <span class='phaethon'>Phaethon.net</span><br>
         <span class='version'>v.<?= htmlspecialchars($version) ?></span><br>
         <span class='eye-toggle-label'>OD/OS Precedence</span>

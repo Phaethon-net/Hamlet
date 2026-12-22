@@ -32,6 +32,8 @@ header.php                 <head> + asset() cache-bust + window.HAMLET globals
 banner.php                 brand title + Phaethon credit
 footer.php                 closing tags
 export.php                 ZIP of selected PDF+XML pairs
+data.php                   serves one exam PDF/XML to signed-in users
+lib/auth.php               sign-in via LecAuth
 lib/patient.php            folder/filename parsing
 lib/xml.php                CZM-XML + DICOM/Forum XML reader, NB.txt reader
 lib/render.php             every HTML emitter
@@ -56,9 +58,26 @@ data_url = "/HVF_Data/"
 base_url = "/Hamlet/"
 ```
 
-`data_fs` is the on-disk path the PHP code reads from; `data_url` is the
-HTTP URL alias your web server (IIS / Apache) maps onto the same folder so
-the browser can fetch PDFs directly.
+`data_fs` is the on-disk path the PHP code reads from. The browser gets
+PDFs through `data.php`, which checks sign-in, so the data folder needs no
+web alias. `data_url` is no longer used for PDFs.
+
+## Sign-in
+
+Everyone signs in with [LecAuth](https://github.com/Phaethon-net/LecAuth),
+the site-wide sign-in.
+
+- Pages send anyone not signed in to the sign-in page, then back.
+- `data.php` answers 401.
+- The banner shows the person's name and a Sign out link.
+
+In `config.ini`:
+
+```ini
+[auth]
+guard = "D:/WebRoot/auth/lib/guard.php"   ; the default when [auth] is missing
+; guard = ""                             ; no sign-in
+```
 
 ## Filename convention
 

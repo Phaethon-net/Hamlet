@@ -1,6 +1,8 @@
 <?php
 // Toggle the OD/OS pane order preference for this session and redirect back.
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/auth.php';
+hamlet_require_user();
 
 $_SESSION['od_first'] = !($_SESSION['od_first'] ?? false);
 

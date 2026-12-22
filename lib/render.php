@@ -69,7 +69,6 @@ function render_patient_detail($folder, $file, $dataURL, $idx, $view = 'dual') {
 
     $exams = list_patient_exams($folder);
     $pair  = find_paired_exams($exams);
-    $encIdx = rawurlencode($idx);
 
     // OD/OS Precedence toggle: default is OS on the left, OD on the right.
     // When od_first is set in the session the classic order is restored.
@@ -77,9 +76,10 @@ function render_patient_detail($folder, $file, $dataURL, $idx, $view = 'dual') {
     $leftEye  = $odFirst ? 'OD' : 'OS';
     $rightEye = $odFirst ? 'OS' : 'OD';
 
-    $pdfUrlOf = function ($ex) use ($dataURL, $encIdx) {
+    // $dataURL is the URL of data.php, which checks sign-in and streams the file.
+    $pdfUrlOf = function ($ex) use ($dataURL, $idx) {
         if (!$ex) return '';
-        return $dataURL . $encIdx . '/' . rawurlencode($ex['base']);
+        return $dataURL . '?' . http_build_query(['id' => $idx, 'f' => $ex['base']], '', '&', PHP_QUERY_RFC3986);
     };
     $leftPdf  = $pdfUrlOf($pair[$leftEye]);
     $rightPdf = $pdfUrlOf($pair[$rightEye]);
