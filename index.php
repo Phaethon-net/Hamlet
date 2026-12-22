@@ -1,5 +1,7 @@
 <?php
 require __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/auth.php';
+$user = hamlet_require_user();   // not signed in: off to the sign-in page, then back here
 
 // Real HTTP cache headers for the HTML page itself. Proxies honour these
 // (the <meta http-equiv> tags in header.php are only hints to the browser,
@@ -30,7 +32,8 @@ if ($q !== '') {
     $real = realpath($folderPath);
     $root = realpath($path);
     if ($real && $root && strpos($real, $root) === 0 && is_dir($real)) {
-        render_patient_detail($real, $file, $dataURL, $idx, $view);
+        // PDFs come through data.php (sign-in checked), not the data_url alias.
+        render_patient_detail($real, $file, $baseURL . 'data.php', $idx, $view);
     } else {
         echo "<div class='emptylist'>Unknown patient.</div>";
     }
