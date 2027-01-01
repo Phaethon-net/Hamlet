@@ -78,20 +78,86 @@ function exam_label(array $info) {
     return $dateFmt . ' ' . $timeFmt . ' ' . $info['eye'] . ' ' . $info['strategy'];
 }
 
-// Case-insensitive directory listing of files matching a single extension.
-function _list_ext($folderPath, $ext) {
-    $out = [];
-    if (!is_dir($folderPath)) return $out;
+// Names in a folder (no '.' / '..'), read in one pass.
+//
+// PERFORMANCE: data_fs is usually an SMB share. Reading a folder's names is
+// one cheap listing, but every is_dir / is_file / filemtime on a share costs
+// a network round trip (~15 ms). Across thousands of patients those add up to
+// tens of seconds and PHP's 30 s limit, so this file avoids per-entry checks
+// wherever a name is enough.
+function _folder_names($folderPath) {
     $dh = @opendir($folderPath);
-    if (!$dh) return $out;
+    if (!$dh) return [];
+    $out = [];
     while (($f = readdir($dh)) !== false) {
-        if ($f === '.' || $f === '..') continue;
+        if ($f !== '.' && $f !== '..') $out[] = $f;
+    }
+    closedir($dh);
+    return $out;
+}
+
+// Case-insensitive directory listing of files matching a single extension.
+function _list_ext($folderPath, $ext, ?array $names = null) {
+    $out = [];
+    foreach ($names ?? _folder_names($folderPath) as $f) {
         if (strtolower(pathinfo($f, PATHINFO_EXTENSION)) === $ext) {
             $out[] = $folderPath . DIRECTORY_SEPARATOR . $f;
         }
     }
-    closedir($dh);
     return $out;
+}
+
+// Full paths of the patient folders in $path, from one listing with no
+// per-folder checks. The data folder holds only patient folders, so the
+// few stray files a share can collect (Thumbs.db, desktop.ini, ...) are
+// skipped by name. Hidden / system names starting with '.', '#', '~' or '$'
+// (e.g. a NAS '#recycle') are skipped too. ('@' is kept: it has its own
+// index button.)
+function list_patient_folders($path) {
+    $root = rtrim($path, "/\\");
+    $out = [];
+    foreach (_folder_names($root) as $name) {
+        if (strpbrk($name[0], '.#~$') !== false) continue;
+        if (preg_match('/\.(db|ini|lnk|txt|tmp|pdf|xml|zip|log|ds_store)$/i', $name)) continue;
+        $out[] = $root . '/' . $name;
+    }
+    return $out;
+}
+
+// Lower-case for matching. mbstring isn't always installed (it isn't on
+// ARTANIS-HPZ), so fall back to ASCII lower-casing.
+function _lower($s) {
+    return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
+}
+
+// Names of the folders in $path changed since midnight, or null if that
+// can't be worked out quickly. Windows reports every folder's date in the
+// same listing as its name, but PHP can only ask folder by folder, so a
+// short PowerShell command does the listing (about 1 s for ~800 folders on
+// the NAS, against ~13 s from PHP). The folder is passed in an environment
+// variable, never in the command text.
+function _folders_changed_today($path) {
+    if (PHP_OS_FAMILY !== 'Windows' || !function_exists('proc_open')) return null;
+    $ps = (getenv('SystemRoot') ?: 'C:\\Windows') . '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    if (!is_file($ps)) return null;
+    $script = '$ErrorActionPreference="Stop";'
+        . '[Console]::OutputEncoding=[Text.Encoding]::UTF8;'
+        . '$d=[DateTime]::Today;'
+        . 'Get-ChildItem -LiteralPath $env:HAMLET_DATA_DIR -Directory -Force'
+        . ' | Where-Object { $_.LastWriteTime -ge $d } | ForEach-Object { $_.Name }';
+    $env = getenv();
+    $env['HAMLET_DATA_DIR'] = str_replace('/', '\\', rtrim($path, "/\\"));
+    $proc = @proc_open([$ps, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $script],
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
+    if (!is_resource($proc)) return null;
+    fclose($pipes[0]);
+    $out = stream_get_contents($pipes[1]);
+    stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    if (proc_close($proc) !== 0 || $out === false) return null;
+    $out = preg_replace('/^\xEF\xBB\xBF/', '', $out);   // UTF-8 BOM, if any
+    return array_values(array_filter(array_map('trim', explode("\n", $out)), 'strlen'));
 }
 
 // Folders that contain at least one PDF whose filename date field ==
@@ -114,12 +180,17 @@ function today_patients($path, $today) {
     // Pre-filter by folder mtime: only folders the OS touched today need an
     // inner scan. On a large archive this reduces the PDF scan from O(all
     // patients) to O(today's patients), which is typically single-digits.
-    $todayStart = mktime(0, 0, 0);
     $hits = [];
-    $folders = glob(rtrim($path, "/\\") . '/*', GLOB_ONLYDIR);
-    if (!is_array($folders)) return $hits;
+    $changed = _folders_changed_today($path);
+    if ($changed !== null) {
+        $root = rtrim($path, "/\\");
+        $folders = array_map(fn($n) => $root . '/' . $n, $changed);
+    } else {
+        // Fallback: one date check per folder (slow on a share, fine locally).
+        $todayStart = mktime(0, 0, 0);
+        $folders = array_filter(list_patient_folders($path), fn($f) => @filemtime($f) >= $todayStart);
+    }
     foreach ($folders as $f) {
-        if (filemtime($f) < $todayStart) continue;
         foreach (_list_ext($f, 'pdf') as $pdf) {
             $parts = explode('_', pathinfo($pdf, PATHINFO_FILENAME));
             if (isset($parts[1]) && $parts[1] === $today) {
@@ -164,11 +235,10 @@ function search_patients($path, $q) {
     if ($q === '') return [];
     $ymd    = _maybe_date_to_ymd($q);
     $needle = ($ymd !== null) ? $ymd : $q;
-    $qLower = mb_strtolower($needle);
+    $qLower = _lower($needle);
     $hits = [];
-    foreach (glob(rtrim($path, "/\\") . '/*', GLOB_ONLYDIR) as $f) {
-        $base  = basename($f);
-        $baseL = mb_strtolower($base);
+    foreach (list_patient_folders($path) as $f) {
+        $baseL = _lower(basename($f));
         if (strpos($baseL, $qLower) !== false) {
             $hits[] = $f;
         }
@@ -209,17 +279,20 @@ function exams_for_mode(array $exams, $mode) {
 // within each date, matching the strip view.
 function list_patient_exams($folderPath) {
     $out = [];
-    foreach (_list_ext($folderPath, 'pdf') as $pdfPath) {
+    // One listing of the folder; the XML partner is looked up in it by name
+    // (any case) instead of testing candidate files on the share one by one.
+    $names = _folder_names($folderPath);
+    $byLower = [];
+    foreach ($names as $n) {
+        $byLower[strtolower($n)] = $n;
+    }
+    foreach (_list_ext($folderPath, 'pdf', $names) as $pdfPath) {
         $base = basename($pdfPath);
         $info = parse_exam($base);
         if (!$info) continue;
 
-        // Find the matching XML (same stem, .xml in any case).
-        $xmlPath = null;
-        foreach (['xml', 'XML', 'Xml'] as $cand) {
-            $candPath = $folderPath . DIRECTORY_SEPARATOR . $info['stem'] . '.' . $cand;
-            if (is_file($candPath)) { $xmlPath = $candPath; break; }
-        }
+        $xmlName = $byLower[strtolower($info['stem'] . '.xml')] ?? null;
+        $xmlPath = $xmlName !== null ? $folderPath . DIRECTORY_SEPARATOR . $xmlName : null;
 
         $out[] = [
             'pdf'      => $pdfPath,

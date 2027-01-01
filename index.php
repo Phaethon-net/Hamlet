@@ -44,8 +44,9 @@ if ($q !== '') {
 
 } else {
     // Alphabetic subgroup
-    $folders = glob(rtrim($path, "/\\") . '/' . $idx . '*', GLOB_ONLYDIR);
-    if (!is_array($folders)) $folders = [];
+    // From one listing of data_fs (glob would check every match on the share).
+    $folders = array_filter(list_patient_folders($path),
+        fn($f) => strncasecmp(basename($f), $idx, strlen($idx)) === 0);
     natcasesort($folders);
     render_patient_list($folders, $file);
 }
