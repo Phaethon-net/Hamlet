@@ -25,7 +25,10 @@ function render_index_row($file, $currentIdx, $currentQ) {
 // "reports" (not "exams") because a single clinical exam may cover one
 // eye, both eyes, or several fields per eye, and the number of files on
 // disk doesn't map cleanly onto "exams" in the clinical sense.
-function render_patient_list(array $folders, $file) {
+// $counts: report counts by folder path (patient_report_counts). A folder
+// missing from it is counted directly; a null count (no time to count it
+// this time) shows no count.
+function render_patient_list(array $folders, $file, array $counts = []) {
     if (empty($folders)) {
         echo "<div class='emptylist'>No patients found.</div>";
         return;
@@ -38,13 +41,13 @@ function render_patient_list(array $folders, $file) {
             $dt = DateTime::createFromFormat('Ymd', $info['dob']);
             if ($dt) $dobFmt = $dt->format('d-M-Y');
         }
-        $count = count(list_patient_exams($folder));
+        $count = array_key_exists($folder, $counts) ? $counts[$folder] : count(list_patient_exams($folder));
         $href  = htmlspecialchars($file) . "?id=" . urlencode($base);
 
         echo "<a class='div_pat' href='$href'>";
         echo "  <div class='row1'>";
         echo "    <span class='namelabel'>" . htmlspecialchars($info['last']) . ", " . htmlspecialchars($info['first']) . "</span>";
-        echo "    <span class='countlabel'>$count report" . ($count === 1 ? '' : 's') . "</span>";
+        echo "    <span class='countlabel'>" . ($count === null ? '' : "$count report" . ($count === 1 ? '' : 's')) . "</span>";
         echo "  </div>";
         echo "  <div class='idlabel'>" . htmlspecialchars($dobFmt) . "</div>";
         echo "</a>";

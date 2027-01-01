@@ -23,7 +23,8 @@ render_index_row($file, $idx, $q);
 
 // Routing
 if ($q !== '') {
-    render_patient_list(search_patients($path, $q), $file);
+    $folders = search_patients($path, $q);
+    render_patient_list($folders, $file, patient_report_counts($path, $folders));
 
 } elseif (strlen($idx) > 2) {
     // Patient detail (menu + dual PDF panes). Validate against $path with
@@ -48,7 +49,7 @@ if ($q !== '') {
     $folders = array_filter(list_patient_folders($path),
         fn($f) => strncasecmp(basename($f), $idx, strlen($idx)) === 0);
     natcasesort($folders);
-    render_patient_list($folders, $file);
+    render_patient_list($folders, $file, patient_report_counts($path, $folders));
 }
 
 include __DIR__ . '/footer.php';
