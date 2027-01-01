@@ -130,23 +130,27 @@ function _lower($s) {
     return function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
 }
 
-// Names of the folders in $path changed since midnight, or null if that
-// can't be worked out quickly. Windows reports every folder's date in the
-// same listing as its name, but PHP can only ask folder by folder, so a
-// short PowerShell command does the listing (about 1 s for ~800 folders on
-// the NAS, against ~13 s from PHP). The folder is passed in an environment
-// variable, never in the command text.
-function _folders_changed_today($path) {
+// When each folder in $path last changed: [name => Windows file-time ticks
+// (UTC)], or null if that can't be worked out quickly. Windows reports every
+// folder's date in the same listing as its name, but PHP can only ask folder
+// by folder, so a short PowerShell command does the listing (about 1 s for
+// ~800 folders on the NAS, against ~13 s from PHP). The folder is passed in
+// an environment variable, never in the command text. Remembered for the
+// rest of the request.
+function _folder_dates($path) {
+    static $memo = [];
+    $root = rtrim($path, "/\\");
+    if (array_key_exists($root, $memo)) return $memo[$root];
+    $memo[$root] = null;
     if (PHP_OS_FAMILY !== 'Windows' || !function_exists('proc_open')) return null;
     $ps = (getenv('SystemRoot') ?: 'C:\\Windows') . '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
     if (!is_file($ps)) return null;
     $script = '$ErrorActionPreference="Stop";'
         . '[Console]::OutputEncoding=[Text.Encoding]::UTF8;'
-        . '$d=[DateTime]::Today;'
         . 'Get-ChildItem -LiteralPath $env:HAMLET_DATA_DIR -Directory -Force'
-        . ' | Where-Object { $_.LastWriteTime -ge $d } | ForEach-Object { $_.Name }';
+        . ' | ForEach-Object { "$($_.LastWriteTimeUtc.Ticks)`t$($_.Name)" }';
     $env = getenv();
-    $env['HAMLET_DATA_DIR'] = str_replace('/', '\\', rtrim($path, "/\\"));
+    $env['HAMLET_DATA_DIR'] = str_replace('/', '\\', $root);
     $proc = @proc_open([$ps, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $script],
         [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $env);
     if (!is_resource($proc)) return null;
@@ -157,7 +161,84 @@ function _folders_changed_today($path) {
     fclose($pipes[2]);
     if (proc_close($proc) !== 0 || $out === false) return null;
     $out = preg_replace('/^\xEF\xBB\xBF/', '', $out);   // UTF-8 BOM, if any
-    return array_values(array_filter(array_map('trim', explode("\n", $out)), 'strlen'));
+    $dates = [];
+    foreach (explode("\n", $out) as $line) {
+        $line = rtrim($line, "\r");
+        if (preg_match('/^(\d+)\t(.+)$/', $line, $m)) $dates[$m[2]] = (int)$m[1];
+    }
+    return $memo[$root] = $dates;
+}
+
+// Windows file-time ticks (100 ns since 0001-01-01 UTC) to a Unix time.
+function _ticks_to_unix($ticks) {
+    return intdiv($ticks - 621355968000000000, 10000000);
+}
+
+// Names of the folders in $path changed since midnight, or null if unknown.
+function _folders_changed_today($path) {
+    $dates = _folder_dates($path);
+    if ($dates === null) return null;
+    $todayStart = mktime(0, 0, 0);
+    return array_keys(array_filter($dates, fn($t) => _ticks_to_unix($t) >= $todayStart));
+}
+
+// Report counts for patient folders in $path: [full path => count, or null
+// when there wasn't time to count it].
+//
+// Counting means reading each folder, about 35 ms apiece on the share, so a
+// letter page or broad search with hundreds of patients would take many
+// seconds. Counts are cached with each folder's last-changed time (from
+// _folder_dates, one listing), and a folder is only read again when it has
+// changed. Adding a report always changes the folder's time, but some ways
+// of deleting a file don't (PHP's own unlink on Windows doesn't), so each
+// count also expires after 18-30 hours (staggered, so they don't all expire
+// together). The count only labels the patient card; the patient page
+// always reads the folder itself. The cache file is keyed by a hash of the
+// folder name, so it holds no patient names.
+//
+// Counting stops after HAMLET_COUNT_BUDGET seconds so a page can never reach
+// PHP's time limit: the remaining cards show no count this time, and the
+// next visit carries on from the cache. Short lists (TODAY, most searches)
+// are counted directly, which is quicker than the ~1 s listing.
+const HAMLET_COUNT_BUDGET = 8.0;
+
+function patient_report_counts($path, array $folders) {
+    $counts = [];
+    $dates = count($folders) > 10 ? _folder_dates($path) : null;
+    $cacheFile = sys_get_temp_dir() . '/hamlet_counts_' . md5(rtrim($path, "/\\")) . '.json';
+    $cache = [];
+    if ($dates !== null && is_file($cacheFile)) {
+        $cache = json_decode((string)@file_get_contents($cacheFile), true);
+        if (!is_array($cache)) $cache = [];
+    }
+    $now = time();
+    $stop = microtime(true) + HAMLET_COUNT_BUDGET;
+    $dirty = false;
+    foreach ($folders as $f) {
+        $name = basename($f);
+        $key = md5($name);
+        $t = $dates[$name] ?? null;
+        $e = $cache[$key] ?? null;
+        if ($t !== null && is_array($e) && count($e) === 3 && $e[0] === $t && $now < $e[2]) {
+            $counts[$f] = $e[1];
+            continue;
+        }
+        if (microtime(true) > $stop) {
+            $counts[$f] = null;
+            continue;
+        }
+        $counts[$f] = count(list_patient_exams($f));
+        if ($t !== null) {
+            $cache[$key] = [$t, $counts[$f], $now + random_int(18 * 3600, 30 * 3600)];
+            $dirty = true;
+        }
+    }
+    if ($dirty) {
+        // Drop folders that no longer exist, then save.
+        $cache = array_intersect_key($cache, array_flip(array_map('md5', array_keys($dates))));
+        @file_put_contents($cacheFile, json_encode($cache), LOCK_EX);
+    }
+    return $counts;
 }
 
 // Folders that contain at least one PDF whose filename date field ==
